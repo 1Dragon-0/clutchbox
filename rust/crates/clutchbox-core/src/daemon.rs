@@ -8,10 +8,12 @@ use crate::shortcuts::{ShortcutAction, Shortcuts};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -550,6 +552,40 @@ fn capture_has_signal(device: &str) -> Option<bool> {
     }
     Some(peak >= 1e-3)
 }
+/// Un motor sano entrega la mayoría de buffers con señal cuando el monitor
+/// tiene audio; uno degradado sigue entregando buffers pero casi todos en
+/// silencio, incluso intercalando ráfagas que reinician el contador de 25 s.
+const SILENT_BUFFER_RATIO: f64 = 0.85;
+const SILENT_WINDOW_MIN_BUFFERS: u64 = 300;
+
+fn mostly_silent_buffers(buffers: u64, silent_buffers: u64) -> bool {
+    buffers >= SILENT_WINDOW_MIN_BUFFERS
+        && silent_buffers as f64 >= buffers as f64 * SILENT_BUFFER_RATIO
+}
+
+/// El motor de captura de PipeWire se degrada con el tiempo: sigue entregando
+/// buffers, pero con silencio, y `buffer off/on` no lo recupera. Solo un proceso
+/// nuevo vuelve a engancharse al monitor con audio, así que el watchdog se
+/// reemplaza a sí mismo con `exec` conservando los argumentos originales.
+fn restart_daemon_process() -> ! {
+    log_daemon("watcher: audio degradado sin recuperación en proceso; reiniciando el daemon");
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    crate::capture::stop();
+    let _ = fs::remove_file(paths::ipc_socket());
+    let error = match std::env::current_exe() {
+        Ok(executable) => {
+            let error = std::process::Command::new(executable)
+                .args(std::env::args_os().skip(1))
+                .exec();
+            format!("{error}")
+        }
+        Err(error) => format!("no se pudo localizar el ejecutable: {error}"),
+    };
+    log_daemon(&format!(
+        "watcher: no se pudo reiniciar el daemon ({error}); saliendo para que se relance"
+    ));
+    std::process::exit(1);
+}
 fn restore_capture_stream(device: &str) -> bool {
     let Some(sources) = pactl(&["list", "short", "sources"]) else {
         return false;
@@ -651,9 +687,9 @@ fn spawn_watcher(state: Arc<Mutex<State>>) {
         let mut previous_gains = crate::config::audio_gain_signature(&Config::load());
         let mut previous_monitor = Config::load().capture.monitor;
         let mut last_seen = Instant::now();
-        let mut last_audio_revive: Option<Instant> = None;
-        let mut revive_cooldown = Duration::from_secs(300);
         let mut last_audio_watch: Option<Instant> = None;
+        let mut last_audio_totals: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut bad_audio_windows = 0u32;
         let mut playing_since: Option<Instant> = None;
         loop {
             thread::sleep(Duration::from_secs(2));
@@ -744,78 +780,92 @@ fn spawn_watcher(state: Arc<Mutex<State>>) {
                             summary.join(" | ")
                         ));
                     }
-                    if !playing.is_empty() {
-                        let silence = |seconds: f64| seconds.min(playing_seconds);
-                        let silent_monitor = activity.iter().find(|item| {
-                            item.device != crate::capture::MIX_ACTIVITY_KEY
-                                && silence(item.silent_seconds) >= 25.0
-                                && playing
+                    let silence = |seconds: f64| seconds.min(playing_seconds);
+                    let full_silent = activity.iter().find(|item| {
+                        item.device != crate::capture::MIX_ACTIVITY_KEY
+                            && silence(item.silent_seconds) >= 25.0
+                            && playing
+                                .iter()
+                                .any(|name| monitor_matches_sink(&item.device, name))
+                    });
+                    let mut mostly_silent: Option<(&str, u64, u64)> = None;
+                    for item in &activity {
+                        let previous = last_audio_totals
+                            .insert(item.device.clone(), (item.buffers, item.silent_buffers));
+                        let Some((old_buffers, old_silent)) = previous else {
+                            continue;
+                        };
+                        if item.device == crate::capture::MIX_ACTIVITY_KEY
+                            || full_silent.is_some_and(|full| full.device == item.device)
+                            || mostly_silent.is_some()
+                        {
+                            continue;
+                        }
+                        let buffers = item.buffers.saturating_sub(old_buffers);
+                        let silent_buffers = item.silent_buffers.saturating_sub(old_silent);
+                        if playing
+                            .iter()
+                            .any(|name| monitor_matches_sink(&item.device, name))
+                            && mostly_silent_buffers(buffers, silent_buffers)
+                        {
+                            mostly_silent = Some((item.device.as_str(), buffers, silent_buffers));
+                        }
+                    }
+                    let engine_age = crate::capture::engine_age_seconds().unwrap_or(0.0);
+                    if engine_age < 60.0 {
+                        bad_audio_windows = 0;
+                    } else if let Some(item) = full_silent {
+                        if !playing.is_empty() {
+                            let restored = restore_capture_stream(&item.device);
+                            if restored {
+                                log_daemon(
+                                    "watcher: la captura del monitor estaba muteada o a volumen 0; restaurada",
+                                );
+                                bad_audio_windows = 0;
+                            } else {
+                                let has_signal = monitor_has_signal(&item.device).unwrap_or(true);
+                                let fresh = crate::capture::audio_activity();
+                                let recovered = fresh
                                     .iter()
-                                    .any(|name| monitor_matches_sink(&item.device, name))
-                        });
-                        if let Some(item) = silent_monitor {
-                            let engine_age = crate::capture::engine_age_seconds().unwrap_or(0.0);
-                            if engine_age >= 60.0
-                                && last_audio_revive
-                                    .is_none_or(|at| at.elapsed() >= revive_cooldown)
-                            {
-                                let restored = restore_capture_stream(&item.device);
-                                if restored {
+                                    .find(|fresh| fresh.device == item.device)
+                                    .is_some_and(|fresh| fresh.silent_seconds < 25.0);
+                                if has_signal && recovered {
                                     log_daemon(
-                                        "watcher: la captura del monitor estaba muteada o a volumen 0; restaurada",
+                                        "watcher: la rama recibió señal durante el sondeo; no se reinicia",
                                     );
+                                    bad_audio_windows = 0;
+                                } else if has_signal {
+                                    log_daemon(&format!(
+                                        "watcher: el monitor \"{}\" lleva {:.0} s en ceros ({} buffers) con sonido activo; reiniciando el proceso",
+                                        item.device,
+                                        silence(item.silent_seconds),
+                                        item.buffers
+                                    ));
+                                    restart_daemon_process();
                                 } else {
-                                    let has_signal =
-                                        monitor_has_signal(&item.device).unwrap_or(true);
-                                    let fresh = crate::capture::audio_activity();
-                                    let recovered = fresh
-                                        .iter()
-                                        .find(|fresh| fresh.device == item.device)
-                                        .is_some_and(|fresh| fresh.silent_seconds < 25.0);
-                                    if has_signal && recovered {
-                                        log_daemon(
-                                            "watcher: la rama recibió señal durante el sondeo; no se reinicia",
-                                        );
-                                    } else if has_signal {
-                                        let detail = if item.buffers == 0 {
-                                            format!(
-                                                "el monitor \"{}\" no entrega buffers desde hace {:.0} s",
-                                                item.device,
-                                                silence(item.silent_seconds)
-                                            )
-                                        } else {
-                                            format!(
-                                                "el monitor \"{}\" lleva {:.0} s en ceros ({} buffers)",
-                                                item.device,
-                                                silence(item.silent_seconds),
-                                                item.buffers
-                                            )
-                                        };
-                                        log_daemon(&format!(
-                                            "watcher: {detail} con sonido activo; reiniciando el motor"
-                                        ));
-                                        crate::capture::stop();
-                                        match recorder.start_buffer() {
-                                            Ok(()) => {
-                                                log_daemon(
-                                                    "watcher: motor reiniciado para recuperar el audio del monitor",
-                                                );
-                                                revive_cooldown = Duration::from_secs(300);
-                                            }
-                                            Err(error) => {
-                                                log_daemon(&format!(
-                                                    "watcher: no se pudo reiniciar el motor: {error:#}; \
-                                                     reintentando en 60 s"
-                                                ));
-                                                revive_cooldown = Duration::from_secs(60);
-                                            }
-                                        }
-                                        last_audio_revive = Some(Instant::now());
-                                        playing_since = None;
-                                    }
+                                    bad_audio_windows = 0;
                                 }
                             }
                         }
+                    } else if !playing.is_empty() && playing_seconds >= 20.0 {
+                        if let Some((device, buffers, silent_buffers)) = mostly_silent {
+                            let has_signal = monitor_has_signal(device).unwrap_or(false);
+                            if has_signal {
+                                bad_audio_windows = bad_audio_windows.saturating_add(1);
+                                log_daemon(&format!(
+                                    "watcher: el monitor \"{device}\" capturó {silent_buffers}/{buffers} buffers en silencio con sonido activo (aviso {bad_audio_windows}/2)"
+                                ));
+                                if bad_audio_windows >= 2 {
+                                    restart_daemon_process();
+                                }
+                            } else {
+                                bad_audio_windows = 0;
+                            }
+                        } else {
+                            bad_audio_windows = 0;
+                        }
+                    } else {
+                        bad_audio_windows = 0;
                     }
                 }
             }
@@ -1035,6 +1085,16 @@ Sink Input #9
         ));
         assert!(!monitor_matches_sink("alsa_input.usb.mono-fallback", sink));
         assert!(!monitor_matches_sink("otra_salida", sink));
+    }
+    #[test]
+    fn mostly_silent_buffers_detects_degraded_capture() {
+        assert!(mostly_silent_buffers(750, 700));
+        assert!(mostly_silent_buffers(750, 750));
+        assert!(mostly_silent_buffers(300, 255));
+        assert!(!mostly_silent_buffers(750, 600));
+        assert!(!mostly_silent_buffers(750, 0));
+        assert!(!mostly_silent_buffers(299, 299));
+        assert!(!mostly_silent_buffers(0, 0));
     }
     #[test]
     fn capture_streams_detect_mute_and_zero_volume() {

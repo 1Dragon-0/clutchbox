@@ -146,6 +146,7 @@ struct BranchActivity {
     peak: f32,
     last_signal_ms: u64,
     buffers: u64,
+    silent_buffers: u64,
 }
 #[derive(Debug, Clone)]
 pub struct AudioActivity {
@@ -153,6 +154,7 @@ pub struct AudioActivity {
     pub peak: f32,
     pub silent_seconds: f64,
     pub buffers: u64,
+    pub silent_buffers: u64,
 }
 pub struct CaptureEngine {
     pipeline: gst::Pipeline,
@@ -373,6 +375,7 @@ fn attach_activity_probe(
             peak: 0.0,
             last_signal_ms: started.elapsed().as_millis() as u64,
             buffers: 0,
+            silent_buffers: 0,
         });
     }
     let activity = Arc::clone(activity);
@@ -396,6 +399,8 @@ fn attach_activity_probe(
             state.buffers = state.buffers.saturating_add(1);
             if peak >= SIGNAL_THRESHOLD {
                 state.last_signal_ms = now_ms;
+            } else {
+                state.silent_buffers = state.silent_buffers.saturating_add(1);
             }
         }
         gst::PadProbeReturn::Ok
@@ -962,6 +967,7 @@ impl CaptureEngine {
                 peak: state.peak,
                 silent_seconds: now_ms.saturating_sub(state.last_signal_ms) as f64 / 1000.0,
                 buffers: state.buffers,
+                silent_buffers: state.silent_buffers,
             })
             .collect()
     }
