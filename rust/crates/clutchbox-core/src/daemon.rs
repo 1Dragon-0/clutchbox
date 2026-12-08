@@ -111,6 +111,8 @@ fn handle_clip(state: &State, seconds: Option<u32>, notify: bool) -> Response {
     let result = (|| -> Result<crate::library::Clip> {
         let _ = state.recorder.ensure_buffer();
         let path = state.recorder.save_clip(seconds)?;
+        let activity = crate::capture::audio_activity();
+        log_daemon(&format!("clip: audio [{}]", summarize_activity(&activity)));
         let game = games::detect_game(&state.config)
             .map(|game| game.name)
             .unwrap_or_default();
@@ -563,6 +565,19 @@ fn mostly_silent_buffers(buffers: u64, silent_buffers: u64) -> bool {
         && silent_buffers as f64 >= buffers as f64 * SILENT_BUFFER_RATIO
 }
 
+fn summarize_activity(activity: &[clutchbox_capture::engine::AudioActivity]) -> String {
+    activity
+        .iter()
+        .map(|item| {
+            format!(
+                "{} mudo={:.0}s pico={:.5} buffers={} silenciosos={}",
+                item.device, item.silent_seconds, item.peak, item.buffers, item.silent_buffers
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 /// El motor de captura de PipeWire se degrada con el tiempo: sigue entregando
 /// buffers, pero con silencio, y `buffer off/on` no lo recupera. Solo un proceso
 /// nuevo vuelve a engancharse al monitor con audio, así que el watchdog se
@@ -690,6 +705,9 @@ fn spawn_watcher(state: Arc<Mutex<State>>) {
         let mut last_audio_watch: Option<Instant> = None;
         let mut last_audio_totals: HashMap<String, (u64, u64)> = HashMap::new();
         let mut bad_audio_windows = 0u32;
+        let mut empty_playing_checks = 0u32;
+        let mut monitor_signal_seen: Option<Instant> = None;
+        let mut last_audio_heartbeat = Instant::now();
         let mut playing_since: Option<Instant> = None;
         loop {
             thread::sleep(Duration::from_secs(2));
@@ -755,105 +773,166 @@ fn spawn_watcher(state: Arc<Mutex<State>>) {
                     last_audio_watch = Some(Instant::now());
                     let playing = playing_sinks();
                     if playing.is_empty() {
-                        playing_since = None;
-                    } else if playing_since.is_none() {
-                        playing_since = Some(Instant::now());
+                        empty_playing_checks = empty_playing_checks.saturating_add(1);
+                        if empty_playing_checks >= 4 {
+                            playing_since = None;
+                        }
+                    } else {
+                        empty_playing_checks = 0;
+                        if playing_since.is_none() {
+                            playing_since = Some(Instant::now());
+                        }
                     }
                     let playing_seconds = playing_since
                         .map(|at| at.elapsed().as_secs_f64())
                         .unwrap_or(0.0);
                     let activity = crate::capture::audio_activity();
                     if std::env::var_os("CLUTCHBOX_DEBUG_AV").is_some() {
-                        let summary: Vec<String> = activity
-                            .iter()
-                            .map(|item| {
-                                format!(
-                                    "{} mudo={:.0}s pico={:.5} buffers={}",
-                                    item.device, item.silent_seconds, item.peak, item.buffers
-                                )
-                            })
-                            .collect();
                         log_daemon(&format!(
                             "watcher: sonando {:?} desde hace {:.0}s; ramas [{}]",
                             playing,
                             playing_seconds,
-                            summary.join(" | ")
+                            summarize_activity(&activity)
+                        ));
+                    } else if !playing.is_empty()
+                        && last_audio_heartbeat.elapsed() >= Duration::from_secs(300)
+                    {
+                        last_audio_heartbeat = Instant::now();
+                        log_daemon(&format!(
+                            "watcher: audio {:?} desde hace {:.0}s; ramas [{}]",
+                            playing,
+                            playing_seconds,
+                            summarize_activity(&activity)
                         ));
                     }
                     let silence = |seconds: f64| seconds.min(playing_seconds);
-                    let full_silent = activity.iter().find(|item| {
-                        item.device != crate::capture::MIX_ACTIVITY_KEY
-                            && silence(item.silent_seconds) >= 25.0
-                            && playing
+                    let monitored = |device: &str| {
+                        playing
+                            .iter()
+                            .any(|name| monitor_matches_sink(device, name))
+                            || device == crate::capture::MIX_ACTIVITY_KEY
+                    };
+                    let watched: Vec<&clutchbox_capture::engine::AudioActivity> = {
+                        let branches: Vec<_> = activity
+                            .iter()
+                            .filter(|item| {
+                                item.device != crate::capture::MIX_ACTIVITY_KEY
+                                    && monitored(&item.device)
+                            })
+                            .collect();
+                        if branches.is_empty() {
+                            activity
                                 .iter()
-                                .any(|name| monitor_matches_sink(&item.device, name))
-                    });
-                    let mut mostly_silent: Option<(&str, u64, u64)> = None;
+                                .filter(|item| item.device == crate::capture::MIX_ACTIVITY_KEY)
+                                .collect()
+                        } else {
+                            branches
+                        }
+                    };
+                    let full_silent = if playing.is_empty() || playing_seconds < 20.0 {
+                        None
+                    } else {
+                        watched
+                            .iter()
+                            .copied()
+                            .find(|item| silence(item.silent_seconds) >= 25.0)
+                    };
+                    let mut mostly_silent: Vec<(&str, u64, u64, bool)> = Vec::new();
                     for item in &activity {
                         let previous = last_audio_totals
                             .insert(item.device.clone(), (item.buffers, item.silent_buffers));
                         let Some((old_buffers, old_silent)) = previous else {
                             continue;
                         };
-                        if item.device == crate::capture::MIX_ACTIVITY_KEY
+                        if !watched.iter().any(|watched| watched.device == item.device)
                             || full_silent.is_some_and(|full| full.device == item.device)
-                            || mostly_silent.is_some()
                         {
                             continue;
                         }
                         let buffers = item.buffers.saturating_sub(old_buffers);
                         let silent_buffers = item.silent_buffers.saturating_sub(old_silent);
-                        if playing
-                            .iter()
-                            .any(|name| monitor_matches_sink(&item.device, name))
-                            && mostly_silent_buffers(buffers, silent_buffers)
-                        {
-                            mostly_silent = Some((item.device.as_str(), buffers, silent_buffers));
+                        let frozen =
+                            buffers == 0 && item.buffers > 0 && item.silent_seconds >= 15.0;
+                        if frozen || mostly_silent_buffers(buffers, silent_buffers) {
+                            mostly_silent.push((
+                                item.device.as_str(),
+                                buffers,
+                                silent_buffers,
+                                frozen,
+                            ));
                         }
                     }
+                    let suspect = mostly_silent
+                        .iter()
+                        .find(|(device, ..)| *device == crate::capture::MIX_ACTIVITY_KEY)
+                        .or_else(|| mostly_silent.first())
+                        .copied();
+                    let cached_signal = monitor_signal_seen
+                        .is_some_and(|at| at.elapsed() < Duration::from_secs(45));
+                    let probe_signal = |device: &str| -> Option<bool> {
+                        if device == crate::capture::MIX_ACTIVITY_KEY {
+                            playing.first().and_then(|sink| monitor_has_signal(sink))
+                        } else {
+                            monitor_has_signal(device)
+                        }
+                    };
                     let engine_age = crate::capture::engine_age_seconds().unwrap_or(0.0);
                     if engine_age < 60.0 {
                         bad_audio_windows = 0;
                     } else if let Some(item) = full_silent {
-                        if !playing.is_empty() {
-                            let restored = restore_capture_stream(&item.device);
-                            if restored {
+                        let restored = item.device != crate::capture::MIX_ACTIVITY_KEY
+                            && restore_capture_stream(&item.device);
+                        if restored {
+                            log_daemon(
+                                "watcher: la captura del monitor estaba muteada o a volumen 0; restaurada",
+                            );
+                            bad_audio_windows = 0;
+                        } else {
+                            let probed = probe_signal(&item.device);
+                            if probed == Some(true) {
+                                monitor_signal_seen = Some(Instant::now());
+                            }
+                            let has_signal = probed == Some(true) || cached_signal;
+                            let fresh = crate::capture::audio_activity();
+                            let recovered = fresh
+                                .iter()
+                                .find(|fresh| fresh.device == item.device)
+                                .is_some_and(|fresh| fresh.silent_seconds < 25.0);
+                            if has_signal && recovered {
                                 log_daemon(
-                                    "watcher: la captura del monitor estaba muteada o a volumen 0; restaurada",
+                                    "watcher: la rama recibió señal durante el sondeo; no se reinicia",
                                 );
                                 bad_audio_windows = 0;
+                            } else if has_signal {
+                                log_daemon(&format!(
+                                    "watcher: \"{}\" lleva {:.0} s en silencio ({} buffers) con sonido activo; reiniciando el proceso",
+                                    item.device,
+                                    silence(item.silent_seconds),
+                                    item.buffers
+                                ));
+                                restart_daemon_process();
                             } else {
-                                let has_signal = monitor_has_signal(&item.device).unwrap_or(true);
-                                let fresh = crate::capture::audio_activity();
-                                let recovered = fresh
-                                    .iter()
-                                    .find(|fresh| fresh.device == item.device)
-                                    .is_some_and(|fresh| fresh.silent_seconds < 25.0);
-                                if has_signal && recovered {
-                                    log_daemon(
-                                        "watcher: la rama recibió señal durante el sondeo; no se reinicia",
-                                    );
-                                    bad_audio_windows = 0;
-                                } else if has_signal {
-                                    log_daemon(&format!(
-                                        "watcher: el monitor \"{}\" lleva {:.0} s en ceros ({} buffers) con sonido activo; reiniciando el proceso",
-                                        item.device,
-                                        silence(item.silent_seconds),
-                                        item.buffers
-                                    ));
-                                    restart_daemon_process();
-                                } else {
-                                    bad_audio_windows = 0;
-                                }
+                                bad_audio_windows = 0;
                             }
                         }
-                    } else if !playing.is_empty() && playing_seconds >= 20.0 {
-                        if let Some((device, buffers, silent_buffers)) = mostly_silent {
-                            let has_signal = monitor_has_signal(device).unwrap_or(false);
+                    } else if !playing.is_empty() && playing_seconds >= 15.0 {
+                        if let Some((device, buffers, silent_buffers, frozen)) = suspect {
+                            let probed = probe_signal(device);
+                            if probed == Some(true) {
+                                monitor_signal_seen = Some(Instant::now());
+                            }
+                            let has_signal = probed == Some(true) || cached_signal;
                             if has_signal {
                                 bad_audio_windows = bad_audio_windows.saturating_add(1);
+                                let detail = if frozen {
+                                    "no recibió buffers nuevos durante la ventana".to_string()
+                                } else {
+                                    format!(
+                                        "capturó {silent_buffers}/{buffers} buffers en silencio"
+                                    )
+                                };
                                 log_daemon(&format!(
-                                    "watcher: el monitor \"{device}\" capturó {silent_buffers}/{buffers} buffers en silencio con sonido activo (aviso {bad_audio_windows}/2)"
+                                    "watcher: \"{device}\" {detail} con sonido activo (aviso {bad_audio_windows}/2)"
                                 ));
                                 if bad_audio_windows >= 2 {
                                     restart_daemon_process();
