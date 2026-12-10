@@ -253,6 +253,15 @@ CLUTCHBOX_DEBUG_AV=1 clutchbox-daemon
 
 The log is `~/.cache/clutchbox/daemon.log`.
 
+Long clips with periodic cuts or silent stretches are usually the monitor
+capture starving at the sink's small PipeWire quantum. ClutchBox captures
+audio through PipeWire's Pulse server by default: it still runs inside the
+PipeWire graph and shares its clock with the video, but keeps a 400 ms buffer
+per stream (20 ms fragments) so late scheduling does not lose samples.
+`CLUTCHBOX_AUDIO_PIPEWIRE=1` forces the direct `pipewiresrc` capture
+(`node.latency=4800/48000`) for comparison; `CLUTCHBOX_AUDIO_PULSE=1` forces
+the Pulse path on systems without PipeWire.
+
 ### The UI does not start
 
 Run it from a terminal to see the error:

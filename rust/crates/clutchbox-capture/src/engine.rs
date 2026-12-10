@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq)]
@@ -257,42 +257,90 @@ fn audio_branch(settings: &CaptureSettings) -> Option<String> {
 fn db_to_linear(db: f64) -> f64 {
     10f64.powf(db.clamp(-60.0, 30.0) / 20.0).clamp(0.0, 10.0)
 }
-const AUDIO_MIX_LATENCY: u64 = 250_000_000;
+/// Espera máxima del mezclador por una rama retrasada. Cada rama lleva una
+/// cola de 200 ms y el monitor pide 100 ms de bloques a PipeWire, así que el
+/// margen tiene que superar esa suma; si no, `audiomixer` adelanta su offset y
+/// descarta para siempre los buffers que llegan detrás (silencio permanente).
+const AUDIO_MIX_LATENCY: u64 = 1_000_000_000;
+/// Buffering que se pide a PipeWire para la captura del monitor. Sin esto el
+/// nodo entrega bloques del tamaño del quantum del altavoz (5,3 ms); con la CPU
+/// cargada el hilo no los drena a tiempo, PipeWire descarta audio y el mezclador
+/// se queda casi en silencio. 4800/48000 = 100 ms de bloques.
+const AUDIO_PW_LATENCY: &str = "4800/48000";
 static AUDIO_SRC_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn audio_source_name() -> String {
     format!("asrc{}", AUDIO_SRC_COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 fn pulse_src(device: &str) -> String {
+    let target = if device.starts_with('@') {
+        String::new()
+    } else {
+        format!(" device=\"{device}\"")
+    };
     format!(
-        "pulsesrc name={} device=\"{device}\" do-timestamp=true \
-         buffer-time=400000 latency-time=20000",
+        "pulsesrc name={} do-timestamp=true \
+         buffer-time=400000 latency-time=20000{target}",
         audio_source_name()
     )
 }
-fn pipewire_monitor(sink: &str) -> String {
-    let sink = sink.strip_suffix(".monitor").unwrap_or(sink);
-    format!(
-        "pipewiresrc name={} target-object=\"{sink}\" \
-         stream-properties=\"props,stream.capture.sink=true\"",
-        audio_source_name()
-    )
-}
-fn pipewire_default_monitor() -> String {
-    let sink = Command::new("timeout")
+fn default_sink() -> Option<String> {
+    Command::new("timeout")
         .args(["2", "pactl", "get-default-sink"])
         .output()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|sink| !sink.is_empty());
-    match sink {
-        Some(sink) => pipewire_monitor(&sink),
-        None => "pipewiresrc".to_string(),
-    }
+        .filter(|sink| !sink.is_empty())
 }
-fn audio_src(device: &str) -> String {
-    if std::env::var_os("CLUTCHBOX_AUDIO_PULSE").is_some() {
-        return pulse_src(device);
+fn pulse_default_monitor() -> String {
+    default_sink()
+        .map(|sink| pulse_src(&format!("{sink}.monitor")))
+        .unwrap_or_else(pipewire_default_monitor)
+}
+fn pipewire_monitor(sink: &str) -> String {
+    let sink = sink.strip_suffix(".monitor").unwrap_or(sink);
+    format!(
+        "pipewiresrc name={} target-object=\"{sink}\" \
+         stream-properties=\"props,stream.capture.sink=true,node.latency=(string){AUDIO_PW_LATENCY}\"",
+        audio_source_name()
+    )
+}
+fn pipewire_default_monitor() -> String {
+    default_sink().map_or_else(|| "pipewiresrc".to_string(), |sink| pipewire_monitor(&sink))
+}
+/// ¿Capturamos audio por el servidor Pulse de PipeWire?
+///
+/// `pipewiresrc` habla con la gráfica directamente pero entrega bloques del
+/// quantum del sink (unos 5 ms) que bajo carga se pierden o llegan tarde, y
+/// `audiomixer` acaba dejando silencios largos aunque subamos su latencia.
+/// `pulsesrc` contra `pipewire-pulse` sigue usando el reloj de PipeWire (el
+/// pipeline pasa a `GstPulseSrcClock`, compartido con el vídeo) pero el
+/// servidor guarda 400 ms de audio, así que no se pierde nada. Sólo se usa el
+/// servidor Pulse real si no hay PipeWire, y se puede forzar con
+/// `CLUTCHBOX_AUDIO_PULSE=1` o desactivar con `CLUTCHBOX_AUDIO_PIPEWIRE=1`.
+fn audio_uses_pulse() -> bool {
+    static PULSE: OnceLock<bool> = OnceLock::new();
+    *PULSE.get_or_init(|| {
+        if std::env::var_os("CLUTCHBOX_AUDIO_PIPEWIRE").is_some() {
+            return false;
+        }
+        if std::env::var_os("CLUTCHBOX_AUDIO_PULSE").is_some() {
+            return true;
+        }
+        Command::new("timeout")
+            .args(["2", "pactl", "info"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .is_some_and(|output| String::from_utf8_lossy(&output.stdout).contains("PipeWire"))
+    })
+}
+fn audio_src_for(device: &str, pulse: bool) -> String {
+    if pulse {
+        return match device {
+            "@DEFAULT_MONITOR@" => pulse_default_monitor(),
+            _ => pulse_src(device),
+        };
     }
     match device {
         "@DEFAULT_SOURCE@" => format!("pipewiresrc name={}", audio_source_name()),
@@ -303,6 +351,9 @@ fn audio_src(device: &str) -> String {
             audio_source_name()
         ),
     }
+}
+fn audio_src(device: &str) -> String {
+    audio_src_for(device, audio_uses_pulse())
 }
 const SIGNAL_THRESHOLD: f32 = 1.8e-4;
 fn buffer_peak(format: &str, data: &[u8]) -> f32 {
@@ -543,8 +594,14 @@ fn mixer_branch(branches: Vec<String>, tail: &str) -> String {
         "audiomixer name=amix latency={AUDIO_MIX_LATENCY} ignore-inactive-pads=true ! {tail}"
     );
     for input in branches {
+        // Decouple each source from the mixer with a queue so a stalled mixer
+        // never backpressures the capture and makes PipeWire drop audio. The
+        // queue can hold a backlog, so the mixer latency below must be larger
+        // than queue + node latency or `audiomixer` starts dropping the
+        // lagging branch for good.
         branch.push_str(&format!(
-            "\n{input} ! queue max-size-buffers=0 max-size-time=200000000 max-size-bytes=0 ! amix."
+            "\n{input} ! audiobuffersplit output-buffer-duration=1/100 \
+             ! queue max-size-buffers=0 max-size-time=200000000 max-size-bytes=0 ! amix."
         ));
     }
     branch
@@ -703,7 +760,15 @@ impl CaptureEngine {
         let mut restore_token = settings.restore_token.clone();
         let mut streams = Vec::new();
         let mut geometry = None;
+        // Diagnóstico: vídeo de prueba (sin portal) pero audio real del monitor
+        // y del micrófono, para validar la captura de audio sin abrir un juego.
+        let test_video = std::env::var_os("CLUTCHBOX_TEST_VIDEO").is_some();
         let video_head = match settings.source {
+            Source::Portal if test_video => format!(
+                "videotestsrc is-live=true pattern=smpte ! \
+                 video/x-raw,width=1280,height=720,framerate={}/1 ! ",
+                settings.fps.max(1)
+            ),
             Source::Portal => {
                 let session = PortalSession::open(
                     settings.cursor,
@@ -760,6 +825,7 @@ impl CaptureEngine {
             },
             match settings.source {
                 Source::Test => Some((1280, 720)),
+                Source::Portal if test_video => Some((1280, 720)),
                 Source::Portal => geometry.as_ref().and_then(|geometry| geometry.size),
             },
         );
@@ -1316,6 +1382,9 @@ mod tests {
         assert!(monitors[0].ends_with(".monitor"));
         assert!(monitors[1].contains("hdmi"));
     }
+    fn audio_source_count(branch: &str) -> usize {
+        branch.matches("pulsesrc").count() + branch.matches("pipewiresrc").count()
+    }
     #[test]
     fn mix_includes_every_monitor_and_mic() {
         let branch = mix_branch(
@@ -1323,7 +1392,7 @@ mod tests {
             Some("@DEFAULT_SOURCE@"),
             "appsink",
         );
-        assert_eq!(branch.matches("pipewiresrc").count(), 3);
+        assert_eq!(audio_source_count(&branch), 3, "{branch}");
         assert_eq!(branch.matches("amix.").count(), 3);
         assert!(branch.contains("audiocheblimit"));
         assert!(!branch.contains("audiodynamic"));
@@ -1342,10 +1411,10 @@ mod tests {
         ];
         let refs: Vec<&AudioInputSetting> = inputs.iter().collect();
         let branch = mix_inputs(&refs, "appsink");
-        assert_eq!(branch.matches("pipewiresrc").count(), 2);
+        assert_eq!(audio_source_count(&branch), 2, "{branch}");
         assert_eq!(branch.matches("volume=0.316228").count(), 2);
         assert_eq!(branch.matches("volume=1.000000").count(), 2);
-        assert!(branch.contains("target-object=\"mic\""));
+        assert!(branch.contains("\"mic\""), "{branch}");
         assert_eq!(branch.matches("audiocheblimit").count(), 1);
         assert_eq!(branch.matches("audiodynamic").count(), 0);
     }
@@ -1394,16 +1463,48 @@ mod tests {
     fn audio_mix_gives_slack_to_late_sources() {
         let single = mix_branch(&["a.monitor".into()], None, "appsink");
         assert!(!single.contains("audiomixer"));
-        assert!(single.contains("pipewiresrc name=asrc"));
-        assert!(single.contains("target-object=\"a\""));
-        assert!(single.contains("stream.capture.sink=true"));
+        assert!(
+            single.contains("pulsesrc") || single.contains("pipewiresrc"),
+            "{single}"
+        );
 
         let mixed = mix_branch(&["a.monitor".into(), "b.monitor".into()], None, "appsink");
-        assert!(mixed.contains("audiomixer name=amix latency=250000000 ignore-inactive-pads=true"));
+        assert!(mixed.contains("audiomixer name=amix latency=1000000000 ignore-inactive-pads=true"));
         assert!(mixed.contains("! queue max-size-buffers=0 max-size-time=200000000"));
-        assert!(mixed.contains("pipewiresrc name=asrc"));
-        assert!(pulse_src("a.monitor").contains("buffer-time=400000"));
-        assert!(pulse_src("a.monitor").contains("latency-time=20000"));
+        assert_eq!(mixed.matches("! amix.").count(), 2, "{mixed}");
+    }
+    #[test]
+    fn pipewire_sources_request_large_blocks() {
+        let monitor = audio_src_for("a.monitor", false);
+        assert!(monitor.contains("pipewiresrc name=asrc"), "{monitor}");
+        assert!(monitor.contains("target-object=\"a\""), "{monitor}");
+        assert!(monitor.contains("stream.capture.sink=true"), "{monitor}");
+        assert!(
+            monitor.contains("node.latency=(string)4800/48000"),
+            "{monitor}"
+        );
+        let default = audio_src_for("@DEFAULT_SOURCE@", false);
+        assert!(default.starts_with("pipewiresrc name=asrc"), "{default}");
+    }
+    #[test]
+    fn pulse_sources_buffer_on_the_server() {
+        let monitor = audio_src_for("a.monitor", true);
+        assert!(monitor.contains("pulsesrc name=asrc"), "{monitor}");
+        assert!(monitor.contains("device=\"a.monitor\""), "{monitor}");
+        assert!(monitor.contains("buffer-time=400000"), "{monitor}");
+        assert!(monitor.contains("latency-time=20000"), "{monitor}");
+        let default = audio_src_for("@DEFAULT_SOURCE@", true);
+        assert!(!default.contains("device="), "{default}");
+    }
+    #[test]
+    fn pulse_src_omits_default_targets() {
+        let default = pulse_src("@DEFAULT_SOURCE@");
+        assert!(!default.contains("device="), "{default}");
+        assert!(default.contains("do-timestamp=true"), "{default}");
+        let named = pulse_src("game.monitor");
+        assert!(named.contains("device=\"game.monitor\""), "{named}");
+        assert!(named.contains("buffer-time=400000"), "{named}");
+        assert!(named.contains("latency-time=20000"), "{named}");
     }
     #[test]
     fn single_input_skips_the_mixer() {
@@ -1413,7 +1514,10 @@ mod tests {
         };
         let branch = mix_inputs(&[&input], "appsink");
         assert!(!branch.contains("audiomixer"), "{branch}");
-        assert!(branch.contains("target-object=\"a\""), "{branch}");
+        assert!(
+            branch.contains("pulsesrc") || branch.contains("pipewiresrc"),
+            "{branch}"
+        );
         assert!(branch.contains("! appsink"), "{branch}");
 
         let mic = AudioInputSetting {

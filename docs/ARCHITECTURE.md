@@ -35,9 +35,13 @@ same directory as the current executable or from `PATH`.
    - Video: `videoconvert`/`videoscale` to the configured size, then VAAPI
      H.264 or `x264enc`; the encoded stream is split to the MP4 writer and to an
      `appsink` that feeds the ring buffer.
-   - Audio: one `pipewiresrc` per source (desktop monitor and/or microphone),
-     `audioconvert`/`audioresample` to 48 kHz stereo, `amix`, a limiter and
-     `avenc_aac` at 160 kbit/s.
+   - Audio: one `pulsesrc` per source (desktop monitor and/or microphone)
+     against PipeWire's Pulse server, with a 400 ms server-side buffer and
+     20 ms fragments; then `audioconvert`/`audioresample` to 48 kHz stereo,
+     `audiobuffersplit` + `queue` per branch, `amix`, a limiter and
+     `avenc_aac` at 160 kbit/s. Without PipeWire (or with
+     `CLUTCHBOX_AUDIO_PIPEWIRE=1`) the sources fall back to `pipewiresrc`
+     with `node.latency=4800/48000`.
 3. The encoded packets are stored in a ring buffer, either in RAM or in
    segment files on disk. The ring keeps keyframes and timestamps so a clip can
    start at a valid H.264 keyframe.
@@ -48,6 +52,16 @@ The engine probes the audio branches at the mixer input and at the mixer
 output (`@mix`). If a branch or the whole mix stays silent while an audio sink
 is playing, the daemon watchdog first tries to undo a muted or zero-volume
 capture stream, and otherwise restarts the engine.
+
+Audio capture goes through the Pulse server that PipeWire exposes by default.
+That server is still inside the PipeWire graph and the pipeline uses its clock
+(`GstPulseSrcClock`, shared with video, so A/V does not drift), but it keeps
+400 ms of audio per stream. Capturing the sink monitor with `pipewiresrc`
+directly delivers blocks at the sink quantum (typically 5.3 ms); under load
+those blocks arrive late or are lost, and `audiomixer` then drops the lagging
+branch or emits long stretches of silence even with a large mixer latency.
+`CLUTCHBOX_AUDIO_PIPEWIRE=1` forces the direct `pipewiresrc` path,
+`CLUTCHBOX_AUDIO_PULSE=1` forces the Pulse path even without PipeWire.
 
 ## A/V synchronisation
 
