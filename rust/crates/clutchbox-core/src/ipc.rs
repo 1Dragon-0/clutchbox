@@ -2,13 +2,16 @@ use crate::paths;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Tamaño máximo de una línea de IPC. Las respuestas de `List` crecen con la
+/// biblioteca: 185 clips ya ocupan ~70 KB, así que 64 KiB rompía la UI en
+/// cuanto se superaban ~170 clips. 4 MiB cubren miles de clips.
+pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -117,15 +120,24 @@ pub fn send(request: &Request) -> Result<Response> {
         writer.flush()?;
     }
     let mut reader = BufReader::new(&mut stream);
+    let line = read_response_line(&mut reader)?;
+    Ok(serde_json::from_str(line.trim())?)
+}
+/// Lee una respuesta (una línea) sin reservar más de `MAX_MESSAGE` bytes,
+/// aunque el otro extremo no mande salto de línea o la respuesta sea enorme.
+fn read_response_line<R: BufRead>(reader: &mut R) -> Result<String> {
     let mut line = String::new();
-    reader.read_line(&mut line)?;
-    if line.is_empty() {
+    let read = reader
+        .by_ref()
+        .take(MAX_MESSAGE as u64 + 1)
+        .read_line(&mut line)?;
+    if read == 0 {
         anyhow::bail!("el daemon cerró la conexión sin responder");
     }
     if line.len() > MAX_MESSAGE {
         anyhow::bail!("respuesta del daemon demasiado grande");
     }
-    Ok(serde_json::from_str(line.trim())?)
+    Ok(line)
 }
 pub fn ping() -> bool {
     matches!(send(& Request::Ping), Ok(response) if response.ok)
@@ -203,4 +215,38 @@ pub fn ensure_daemon() -> Result<()> {
         "el daemon no respondió. Revisa {}",
         paths::daemon_log_path().display()
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    #[test]
+    fn response_line_reads_up_to_the_limit() {
+        let mut data = vec![b'a'; MAX_MESSAGE - 1];
+        data.push(b'\n');
+        let mut reader = Cursor::new(data);
+        let line = read_response_line(&mut reader).unwrap();
+        assert_eq!(line.len(), MAX_MESSAGE);
+        let mut empty = Cursor::new(Vec::new());
+        let error = read_response_line(&mut empty).unwrap_err().to_string();
+        assert!(error.contains("sin responder"), "{error}");
+    }
+    #[test]
+    fn oversized_response_is_rejected_instead_of_allocating() {
+        let mut data = vec![b'a'; MAX_MESSAGE];
+        data.push(b'\n');
+        let mut reader = Cursor::new(data);
+        let error = read_response_line(&mut reader).unwrap_err().to_string();
+        assert!(error.contains("demasiado grande"), "{error}");
+    }
+    #[test]
+    fn a_library_listing_larger_than_the_old_limit_fits() {
+        // 185 clips reales ~70 KB; la respuesta deja de caber en 64 KiB.
+        let payload = format!("{{\"ok\":true,\"data\":\"{}\"}}", "x".repeat(70_000));
+        assert!(payload.len() < MAX_MESSAGE);
+        let mut reader = Cursor::new(format!("{payload}\n").into_bytes());
+        let response: Response =
+            serde_json::from_str(read_response_line(&mut reader).unwrap().trim()).unwrap();
+        assert!(response.ok);
+    }
 }
