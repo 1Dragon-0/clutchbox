@@ -448,6 +448,28 @@ fn quit_app_fully(app: &AppHandle) {
     quit_daemon();
     app.exit(0);
 }
+/// Cierra la ventana y releva la UI por un proceso en modo bandeja.
+///
+/// Destruir la ventana no libera los procesos WebKit (el *process pool* los
+/// conserva tras el primer uso: ~240 MB entre WebKitWebProcess y
+/// WebKitNetworkProcess). Reemplazamos el proceso entero por
+/// `clutchbox-ui --background`, que sólo monta la bandeja. El daemon (captura,
+/// atajos globales) es independiente y sigue funcionando; al abrir desde la
+/// bandeja se crea una ventana nueva. El pequeño retraso se hace dentro del
+/// proceso nuevo (variable `CLUTCHBOX_HANDOFF_DELAY_MS`) para no dejar un `sh`
+/// intermedio visible.
+fn restart_in_background() -> bool {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("clutchbox-ui"));
+    Command::new("setsid")
+        .arg(&exe)
+        .arg("--background")
+        .env("CLUTCHBOX_HANDOFF_DELAY_MS", "1500")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+}
 fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("ClutchBox")
@@ -646,6 +668,14 @@ fn auto_buffer() {
     });
 }
 fn main() {
+    // Relevo al cerrar la ventana: esperar a que el proceso anterior libere el
+    // nombre de instancia única antes de montar la bandeja.
+    if let Some(ms) = std::env::var("CLUTCHBOX_HANDOFF_DELAY_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms.min(5_000)));
+    }
     clutchbox_core::migrate::migrate_legacy_brand();
     #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
@@ -706,9 +736,14 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if Config::load().behavior.close_to_tray {
-                    // Destruir la ventana libera el WebView; se recrea al abrir
-                    // desde la bandeja con show_main(), evitando la fuga de memoria.
-                    let _ = window.destroy();
+                    // Destruir sólo la ventana deja vivos los procesos WebKit;
+                    // relevamos el proceso por la variante sin WebKit.
+                    if restart_in_background() {
+                        QUITTING.store(true, Ordering::SeqCst);
+                        window.app_handle().exit(0);
+                    } else {
+                        let _ = window.destroy();
+                    }
                 } else {
                     quit_app_fully(window.app_handle());
                 }
