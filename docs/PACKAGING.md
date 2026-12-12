@@ -23,7 +23,7 @@ graphical installer. `SHA256SUMS` covers every file currently in `dist/`, so the
 installer can verify the tarball before extracting it.
 
 The version is read from `rust/Cargo.toml`, so bump it there and tag the commit
-with the same version (`v1.0.2`).
+with the same version (`v1.0.3`).
 
 ## Local build
 
@@ -95,8 +95,8 @@ to be installed.
 Create a release with:
 
 ```sh
-git tag v1.0.2
-git push origin v1.0.2
+git tag v1.0.3
+git push origin v1.0.3
 ```
 
 The release workflow uses the tag name for the release and the version from

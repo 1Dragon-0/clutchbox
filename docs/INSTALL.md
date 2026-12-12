@@ -88,10 +88,10 @@ The installer also copies itself to
 The release also ships `.deb`, `.rpm` and `.AppImage` files:
 
 ```sh
-sudo apt install ./clutchbox_1.0.2_amd64.deb
-sudo dnf install ./clutchbox-1.0.2-1.x86_64.rpm
-chmod +x ClutchBox-1.0.2-x86_64.AppImage
-./ClutchBox-1.0.2-x86_64.AppImage
+sudo apt install ./clutchbox_1.0.3_amd64.deb
+sudo dnf install ./clutchbox-1.0.3-1.x86_64.rpm
+chmod +x ClutchBox-1.0.3-x86_64.AppImage
+./ClutchBox-1.0.3-x86_64.AppImage
 ```
 
 The packages install the same files under `/usr`. The AppImage still uses the
