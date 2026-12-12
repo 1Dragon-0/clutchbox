@@ -10,6 +10,9 @@ ScreenCast portal and the GStreamer plugins used by the capture engine.
   limited.
 - Primary target: **Hyprland** on Arch / CachyOS. The window detector also
   supports wlroots compositors, KDE Plasma, Sway, GNOME and X11.
+- **SteamOS 3** in Desktop Mode (KDE Plasma). It installs to `~/.local` and
+  survives OS updates; Gaming Mode is not supported because gamescope does not
+  expose the ScreenCast or GlobalShortcuts portals.
 
 The UI is built with WebKitGTK 4.1, so Debian 12 and Ubuntu 24.04 or newer are
 required for the prebuilt packages. The installer can compile from source when
@@ -69,7 +72,7 @@ When it is downloaded on its own it fetches the release tarball and verifies its
 | `--cli` | Force the terminal interface |
 | `--yes` | Accept defaults without prompting |
 | `--dry-run` | Show the plan without changing anything |
-| `--uninstall` | Remove ClutchBox from `/usr` |
+| `--uninstall` | Remove a system or user installation |
 
 `--uninstall` keeps the clips and the configuration by default. Add
 `--remove-config` to delete `~/.config/clutchbox`, the state and the cache, or
@@ -77,7 +80,9 @@ When it is downloaded on its own it fetches the release tarball and verifies its
 removed.
 
 The installer also copies itself to
-`/usr/share/doc/clutchbox/install.sh`, so the uninstaller remains available:
+`/usr/share/doc/clutchbox/install.sh` (or
+`~/.local/share/doc/clutchbox/install.sh` for a user installation), so the
+uninstaller remains available:
 
 ```sh
 /usr/share/doc/clutchbox/install.sh --uninstall
@@ -106,6 +111,31 @@ sudo dnf install gstreamer1-libav gstreamer1-plugins-ugly
 
 openSUSE users need Packman for the full AAC and x264 codec builds. The
 installer only uses the OSS repository.
+
+### SteamOS
+
+SteamOS 3 is Arch-based but immutable: `/usr` is read-only and every OS update
+replaces it. The installer detects SteamOS and installs ClutchBox as a user
+application:
+
+- binaries in `~/.local/bin`
+- desktop entry and icons in `~/.local/share`
+- `~/.config/clutchbox` and the clips folder as usual
+
+Dependencies are installed with `pacman` from Valve's repositories. The
+installer disables the read-only root, installs the packages and enables it
+again when it finishes. SteamOS removes those packages on every update, so the
+installer saves `~/.local/share/clutchbox/steamos-deps.sh`; run it after each
+update:
+
+```sh
+~/.local/share/clutchbox/steamos-deps.sh
+```
+
+Use ClutchBox in Desktop Mode with KDE Plasma. Gaming Mode runs gamescope, which
+does not expose the ScreenCast or GlobalShortcuts portals, so capture and
+hotkeys do not work there. The AppImage is not useful on SteamOS unless the
+WebKitGTK, GStreamer and PipeWire libraries are already installed.
 
 ## Build dependencies
 

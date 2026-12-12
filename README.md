@@ -88,7 +88,8 @@ The wizard detects your distribution and package manager, installs missing
 dependencies, and asks for the installer language (Spanish, English or
 Russian), the replay-buffer storage (RAM or disk), the clips folder, and whether
 to enable autostart. It installs system-wide under `/usr` and asks for
-administrator permissions only when needed.
+administrator permissions only when needed. SteamOS is the exception: it
+installs into `~/.local` (see below).
 
 From a git checkout, `./install.sh` compiles the local code. Use
 `./install.sh --release` to download the official tarball instead. Other useful
@@ -129,6 +130,25 @@ chmod +x ClutchBox-1.0.3-x86_64.AppImage
 
 The AppImage still uses the system WebKitGTK, GStreamer and PipeWire
 libraries, so those must be installed.
+
+### SteamOS
+
+SteamOS 3 has a read-only root, so ClutchBox does not install under `/usr`.
+The installer detects SteamOS and installs into `~/.local`, which survives
+system updates:
+
+- Binaries: `~/.local/bin` (all three must stay together)
+- Desktop entry and icons: `~/.local/share`
+- Configuration, library and clips: the usual user folders
+
+The runtime dependencies (WebKitGTK, GStreamer, FFmpeg and the KDE portal) come
+from Valve's repositories. The installer temporarily disables the read-only
+root, installs them with `pacman` and enables it again when it finishes. Those
+system packages are erased by every SteamOS update, so the installer saves
+`~/.local/share/clutchbox/steamos-deps.sh`: run it again after updating.
+
+Use **Desktop Mode**. Gaming Mode (gamescope) does not expose the ScreenCast
+and GlobalShortcuts portals, so the capture and the hotkeys do not work there.
 
 ### Distribution notes
 
@@ -318,5 +338,12 @@ desinstalar, usa `./install.sh --uninstall`; los clips y la configuración se
 conservan salvo que pidas borrarlos. La primera vez el portal te pedirá qué
 pantalla compartir. Por defecto los clips se guardan en
 `~/Vídeos/ClutchBox/Clips`.
+
+Lectura de SteamOS: usa el **modo Escritorio** (KDE). El instalador detecta
+SteamOS, coloca la aplicación en `~/.local` (sobrevive a las actualizaciones) e
+instala las dependencias con `pacman`; como se borran en cada actualización,
+guarda `~/.local/share/clutchbox/steamos-deps.sh` para volver a ejecutarlo. El
+modo Juego (gamescope) no expone los portales de captura ni de atajos, así que
+no es compatible.
 
 Licencia GPL-3.0-or-later. Copyright (C) 2026 1Dragon-0.

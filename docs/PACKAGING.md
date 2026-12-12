@@ -62,12 +62,14 @@ chmod +x install.sh
 
 It detects the distribution and package manager, installs missing runtime or
 build dependencies, asks for language, buffer storage, clips folder and optional
-autostart, and installs under `/usr`. In a checkout it compiles the local source;
+autostart, and installs under `/usr`. On SteamOS, whose root is read-only, it
+installs into `~/.local` instead. In a checkout it compiles the local source;
 when downloaded on its own it fetches `clutchbox-<version>-<arch>.tar.gz` and
 checks it against `SHA256SUMS`.
 
 The installer is attached to every release by the release workflow. It is also
-copied to `/usr/share/doc/clutchbox/install.sh` so `--uninstall` remains
+copied to `/usr/share/doc/clutchbox/install.sh` (or
+`~/.local/share/doc/clutchbox/install.sh` on SteamOS) so `--uninstall` remains
 available after installation.
 
 ## Package dependencies

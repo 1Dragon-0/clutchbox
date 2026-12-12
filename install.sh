@@ -34,6 +34,15 @@ DISTRO=
 ARCH=
 PM=
 ATOMIC=0
+STEAMOS=0
+USER_INSTALL=0
+BIN_DIR=
+DATA_HOME=
+APPS_DIR=
+ICONS_DIR=
+DOC_DIR=
+ENV_FILE=
+STEAMOS_DEPS_SCRIPT=
 MISSING=()
 WORK=
 STAGE=
@@ -45,7 +54,7 @@ declare -A T_ES=(
   [lang_text]="Elige el idioma del instalador y de la aplicación."
   [lang_col]="Idioma"
   [welcome_title]="ClutchBox — Instalación"
-  [welcome_text]=$'Se instalará ClutchBox en /usr.\n\nSistema: %s\nArquitectura: %s\nOrigen: %s\nVersión: %s'
+  [welcome_text]=$'Se instalará ClutchBox en %s.\n\nSistema: %s\nArquitectura: %s\nOrigen: %s\nVersión: %s'
   [deps_title]="Dependencias"
   [deps_none]="Todas las dependencias necesarias ya están instaladas."
   [deps_missing]=$'Faltan estos paquetes:\n\n%s\n\n¿Quieres instalarlos ahora? Se pedirá la contraseña de administrador.'
@@ -53,6 +62,9 @@ declare -A T_ES=(
   [deps_third_title]="Dependencias opcionales"
   [deps_third_text]=$'Fedora necesita paquetes de RPM Fusion para AAC y x264. No se activa ningún repositorio automáticamente.\n\nPaquetes que faltan: %s\n\nEjecuta:\n\nsudo dnf install %s\n\nSin ellos, ClutchBox usará lo que haya disponible.'
   [atomic_text]=$'Este sistema usa una imagen inmutable de Fedora (Silverblue, Kinoite, Bazzite…). El instalador no puede escribir en /usr.\n\nUsa el AppImage o instala ClutchBox dentro de un Toolbox/Distrobox. Para las dependencias del sistema:\n\nsudo rpm-ostree install gstreamer1-plugins-ugly gstreamer1-libav\n\nDespués reinicia el equipo.'
+  [steamos_info]=$'SteamOS usa una raíz de solo lectura. ClutchBox se instalará en ~/.local (sobrevive a las actualizaciones) y las dependencias del sistema se instalarán temporalmente con pacman, desbloqueando la imagen y volviendo a bloquearla al terminar.\n\nEsas dependencias se borran con cada actualización de SteamOS: después de actualizar, vuelve a ejecutar el script que se guardará en ~/.local/share/clutchbox/steamos-deps.sh.\n\nUsa el modo Escritorio (KDE); el modo Juego (gamescope) no es compatible.'
+  [steamos_done]=$'En SteamOS, si el comando «clutchbox» no aparece todavía, usa ~/.local/bin/clutchbox o vuelve a iniciar sesión.'
+  [steamos_deps_saved]="Se guardó %s para reinstalar las dependencias después de una actualización de SteamOS."
   [storage_title]="Búfer de repetición"
   [storage_text]="¿Dónde quieres guardar el búfer de los últimos segundos?"
   [storage_col]="Almacenamiento"
@@ -67,7 +79,7 @@ declare -A T_ES=(
   [options_autostart]="Iniciar ClutchBox al entrar en la sesión"
   [options_launch]="Abrir ClutchBox al terminar"
   [confirm_title]="Resumen"
-  [confirm_text]=$'Idioma: %s\nBúfer: %s\nBiblioteca: %s\nAutostart: %s\nAbrir al terminar: %s\nDependencias: %s\nDestino: /usr\nOrigen: %s\n\n¿Instalar ahora?'
+  [confirm_text]=$'Idioma: %s\nBúfer: %s\nBiblioteca: %s\nAutostart: %s\nAbrir al terminar: %s\nDependencias: %s\nDestino: %s\nOrigen: %s\n\n¿Instalar ahora?'
   [yes]="Sí"
   [no]="No"
   [on]="Sí"
@@ -104,9 +116,9 @@ declare -A T_ES=(
   [source_compile]="código local (compilar)"
   [dry_run_title]="Simulación"
   [dry_run_text]=$'Modo de prueba: no se instalará nada.\n\n%s'
-  [dry_run_plan]=$'Idioma: %s\nBúfer: %s\nBiblioteca: %s\nAutostart: %s\nAbrir al terminar: %s\nDependencias: %s\nDestino: /usr\nOrigen: %s\nVersión: %s'
+  [dry_run_plan]=$'Idioma: %s\nBúfer: %s\nBiblioteca: %s\nAutostart: %s\nAbrir al terminar: %s\nDependencias: %s\nDestino: %s\nOrigen: %s\nVersión: %s'
   [uninstall_title]="Desinstalar ClutchBox"
-  [uninstall_text]="Se eliminarán los archivos de ClutchBox de /usr y el autostart. Los clips y la configuración se conservan salvo que elijas lo contrario."
+  [uninstall_text]="Se eliminarán los archivos de ClutchBox y el autostart. Los clips y la configuración se conservan salvo que elijas lo contrario."
   [uninstall_confirm]="¿Desinstalar ClutchBox?"
   [uninstall_remove_config]="¿Eliminar también la configuración, el estado y la caché?"
   [uninstall_remove_clips]=$'¿Eliminar también la biblioteca de clips?\n\nEsta acción borra los clips y no se puede deshacer.'
@@ -114,7 +126,7 @@ declare -A T_ES=(
   [uninstall_removed]="La configuración, el estado y la caché se han eliminado."
   [uninstall_clips_removed]="La biblioteca de clips se ha eliminado."
   [uninstall_clips_kept]="Los clips se conservan en %s"
-  [uninstall_not_installed]="No se encontró una instalación de ClutchBox en /usr."
+  [uninstall_not_installed]="No se encontró una instalación de ClutchBox."
   [uninstall_progress]="Desinstalando ClutchBox…"
   [autostart_written]="Autostart activado."
   [autostart_removed]="Autostart desactivado."
@@ -143,7 +155,7 @@ declare -A T_EN=(
   [lang_text]="Choose the language for the installer and the application."
   [lang_col]="Language"
   [welcome_title]="ClutchBox — Installation"
-  [welcome_text]=$'ClutchBox will be installed in /usr.\n\nSystem: %s\nArchitecture: %s\nSource: %s\nVersion: %s'
+  [welcome_text]=$'ClutchBox will be installed in %s.\n\nSystem: %s\nArchitecture: %s\nSource: %s\nVersion: %s'
   [deps_title]="Dependencies"
   [deps_none]="All required dependencies are already installed."
   [deps_missing]=$'These packages are missing:\n\n%s\n\nInstall them now? You will be asked for the administrator password.'
@@ -151,6 +163,9 @@ declare -A T_EN=(
   [deps_third_title]="Optional dependencies"
   [deps_third_text]=$'Fedora needs packages from RPM Fusion for AAC and x264. No repository is enabled automatically.\n\nMissing packages: %s\n\nRun:\n\nsudo dnf install %s\n\nWithout them, ClutchBox will use whatever is available.'
   [atomic_text]=$'This system runs an immutable Fedora image (Silverblue, Kinoite, Bazzite…). The installer cannot write to /usr.\n\nUse the AppImage or install ClutchBox inside a Toolbox/Distrobox. For the system dependencies:\n\nsudo rpm-ostree install gstreamer1-plugins-ugly gstreamer1-libav\n\nThen reboot.'
+  [steamos_info]=$'SteamOS has a read-only root. ClutchBox will be installed in ~/.local (it survives OS updates) and the system dependencies will be installed temporarily with pacman, unlocking the image and locking it again afterwards.\n\nThose dependencies are erased by every SteamOS update: after updating, run the script saved at ~/.local/share/clutchbox/steamos-deps.sh again.\n\nUse Desktop Mode (KDE); Gaming Mode (gamescope) is not supported.'
+  [steamos_done]=$'On SteamOS, if the "clutchbox" command is not available yet, use ~/.local/bin/clutchbox or log in again.'
+  [steamos_deps_saved]="Saved %s to reinstall the dependencies after a SteamOS update."
   [storage_title]="Replay buffer"
   [storage_text]="Where should the last seconds be stored?"
   [storage_col]="Storage"
@@ -165,7 +180,7 @@ declare -A T_EN=(
   [options_autostart]="Start ClutchBox when logging in"
   [options_launch]="Open ClutchBox when finished"
   [confirm_title]="Summary"
-  [confirm_text]=$'Language: %s\nBuffer: %s\nLibrary: %s\nAutostart: %s\nOpen when finished: %s\nDependencies: %s\nTarget: /usr\nSource: %s\n\nInstall now?'
+  [confirm_text]=$'Language: %s\nBuffer: %s\nLibrary: %s\nAutostart: %s\nOpen when finished: %s\nDependencies: %s\nTarget: %s\nSource: %s\n\nInstall now?'
   [yes]="Yes"
   [no]="No"
   [on]="Yes"
@@ -202,9 +217,9 @@ declare -A T_EN=(
   [source_compile]="local source (compile)"
   [dry_run_title]="Dry run"
   [dry_run_text]=$'Dry run: nothing will be installed.\n\n%s'
-  [dry_run_plan]=$'Language: %s\nBuffer: %s\nLibrary: %s\nAutostart: %s\nOpen when finished: %s\nDependencies: %s\nTarget: /usr\nSource: %s\nVersion: %s'
+  [dry_run_plan]=$'Language: %s\nBuffer: %s\nLibrary: %s\nAutostart: %s\nOpen when finished: %s\nDependencies: %s\nTarget: %s\nSource: %s\nVersion: %s'
   [uninstall_title]="Uninstall ClutchBox"
-  [uninstall_text]="ClutchBox files will be removed from /usr and autostart will be disabled. Clips and configuration are kept unless you choose otherwise."
+  [uninstall_text]="ClutchBox files and autostart will be removed. Clips and configuration are kept unless you choose otherwise."
   [uninstall_confirm]="Uninstall ClutchBox?"
   [uninstall_remove_config]="Also remove the configuration, state and cache?"
   [uninstall_remove_clips]=$'Also remove the clip library?\n\nThis deletes your clips and cannot be undone.'
@@ -212,7 +227,7 @@ declare -A T_EN=(
   [uninstall_removed]="The configuration, state and cache were removed."
   [uninstall_clips_removed]="The clip library was removed."
   [uninstall_clips_kept]="Clips are kept in %s"
-  [uninstall_not_installed]="No ClutchBox installation was found in /usr."
+  [uninstall_not_installed]="No ClutchBox installation was found."
   [uninstall_progress]="Uninstalling ClutchBox…"
   [autostart_written]="Autostart enabled."
   [autostart_removed]="Autostart disabled."
@@ -241,7 +256,7 @@ declare -A T_RU=(
   [lang_text]="Выберите язык установщика и приложения."
   [lang_col]="Язык"
   [welcome_title]="ClutchBox — Установка"
-  [welcome_text]=$'ClutchBox будет установлен в /usr.\n\nСистема: %s\nАрхитектура: %s\nИсточник: %s\nВерсия: %s'
+  [welcome_text]=$'ClutchBox будет установлен в %s.\n\nСистема: %s\nАрхитектура: %s\nИсточник: %s\nВерсия: %s'
   [deps_title]="Зависимости"
   [deps_none]="Все необходимые зависимости уже установлены."
   [deps_missing]=$'Отсутствуют пакеты:\n\n%s\n\nУстановить их сейчас? Потребуется пароль администратора.'
@@ -249,6 +264,9 @@ declare -A T_RU=(
   [deps_third_title]="Необязательные зависимости"
   [deps_third_text]=$'Для AAC и x264 в Fedora нужны пакеты из RPM Fusion. Репозитории не включаются автоматически.\n\nОтсутствуют: %s\n\nВыполните:\n\nsudo dnf install %s\n\nБез них ClutchBox будет использовать доступные кодеки.'
   [atomic_text]=$'Система использует неизменяемый образ Fedora (Silverblue, Kinoite, Bazzite…). Установщик не может писать в /usr.\n\nИспользуйте AppImage или установите ClutchBox в Toolbox/Distrobox. Для системных зависимостей:\n\nsudo rpm-ostree install gstreamer1-plugins-ugly gstreamer1-libav\n\nЗатем перезагрузитесь.'
+  [steamos_info]=$'В SteamOS корневая файловая система доступна только для чтения. ClutchBox будет установлен в ~/.local (сохраняется при обновлениях), а системные зависимости будут временно установлены через pacman с разблокировкой образа и последующей блокировкой.\n\nЭти зависимости удаляются при каждом обновлении SteamOS: после обновления снова запустите скрипт ~/.local/share/clutchbox/steamos-deps.sh.\n\nИспользуйте режим рабочего стола (KDE); игровой режим (gamescope) не поддерживается.'
+  [steamos_done]=$'В SteamOS, если команда «clutchbox» ещё недоступна, используйте ~/.local/bin/clutchbox или войдите снова.'
+  [steamos_deps_saved]="Сохранён %s для переустановки зависимостей после обновления SteamOS."
   [storage_title]="Буфер повтора"
   [storage_text]="Где хранить буфер последних секунд?"
   [storage_col]="Хранилище"
@@ -263,7 +281,7 @@ declare -A T_RU=(
   [options_autostart]="Запускать ClutchBox при входе в сеанс"
   [options_launch]="Открыть ClutchBox после установки"
   [confirm_title]="Сводка"
-  [confirm_text]=$'Язык: %s\nБуфер: %s\nБиблиотека: %s\nАвтозапуск: %s\nОткрыть после установки: %s\nЗависимости: %s\nНазначение: /usr\nИсточник: %s\n\nУстановить сейчас?'
+  [confirm_text]=$'Язык: %s\nБуфер: %s\nБиблиотека: %s\nАвтозапуск: %s\nОткрыть после установки: %s\nЗависимости: %s\nНазначение: %s\nИсточник: %s\n\nУстановить сейчас?'
   [yes]="Да"
   [no]="Нет"
   [on]="Да"
@@ -300,9 +318,9 @@ declare -A T_RU=(
   [source_compile]="локальный код (сборка)"
   [dry_run_title]="Проверка"
   [dry_run_text]=$'Режим проверки: ничего не будет установлено.\n\n%s'
-  [dry_run_plan]=$'Язык: %s\nБуфер: %s\nБиблиотека: %s\nАвтозапуск: %s\nОткрыть после установки: %s\nЗависимости: %s\nНазначение: /usr\nИсточник: %s\nВерсия: %s'
+  [dry_run_plan]=$'Язык: %s\nБуфер: %s\nБиблиотека: %s\nАвтозапуск: %s\nОткрыть после установки: %s\nЗависимости: %s\nНазначение: %s\nИсточник: %s\nВерсия: %s'
   [uninstall_title]="Удаление ClutchBox"
-  [uninstall_text]="Файлы ClutchBox будут удалены из /usr, автозапуск отключён. Клипы и конфигурация сохраняются, если не выбрать иное."
+  [uninstall_text]="Файлы ClutchBox и автозапуск будут удалены. Клипы и конфигурация сохраняются, если не выбрать иное."
   [uninstall_confirm]="Удалить ClutchBox?"
   [uninstall_remove_config]="Удалить также конфигурацию, состояние и кэш?"
   [uninstall_remove_clips]=$'Удалить также библиотеку клипов?\n\nКлипы будут стёрты без возможности восстановления.'
@@ -310,7 +328,7 @@ declare -A T_RU=(
   [uninstall_removed]="Конфигурация, состояние и кэш удалены."
   [uninstall_clips_removed]="Библиотека клипов удалена."
   [uninstall_clips_kept]="Клипы сохранены в %s"
-  [uninstall_not_installed]="Установка ClutchBox в /usr не найдена."
+  [uninstall_not_installed]="Установка ClutchBox не найдена."
   [uninstall_progress]="Удаление ClutchBox…"
   [autostart_written]="Автозапуск включён."
   [autostart_removed]="Автозапуск отключён."
@@ -364,7 +382,7 @@ Options:
   --source              Compile from the local checkout
   --release[=TAG]       Download the official release tarball
   --no-deps             Do not install system packages
-  --uninstall           Remove ClutchBox from /usr
+  --uninstall           Remove a system or user installation
   --remove-config       With --uninstall: remove config, state and cache
   --remove-clips        With --uninstall: remove the clip library
   --cli                 Force the terminal interface
@@ -508,6 +526,16 @@ setup_paths() {
   STATE_DIR=$STATE_HOME/$APP_ID
   CACHE_DIR=$CACHE_HOME/$APP_ID
   AUTOSTART_FILE=$CONFIG_HOME/autostart/$APP_ID.desktop
+  value=${XDG_DATA_HOME:-}
+  case $value in
+    /*) DATA_HOME=$value ;;
+    *) DATA_HOME=$HOME/.local/share ;;
+  esac
+  BIN_DIR=$HOME/.local/bin
+  APPS_DIR=$DATA_HOME/applications
+  ICONS_DIR=$DATA_HOME/icons/hicolor
+  DOC_DIR=$DATA_HOME/doc/clutchbox
+  ENV_FILE=$CONFIG_HOME/environment.d/90-clutchbox.conf
 }
 
 detect_ui() {
@@ -877,6 +905,15 @@ detect_pm() {
       . "$osr" 2>/dev/null
       printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}"
     )
+    local os_id
+    os_id=$(sed -n 's/^ID=//p' "$osr" 2>/dev/null | head -n1 | tr -d '"' | tr '[:upper:]' '[:lower:]')
+    if [ "$os_id" = steamos ] || [ -e /etc/steamos-release ]; then
+      STEAMOS=1
+      USER_INSTALL=1
+      if [ "$PM" = none ]; then
+        PM=pacman
+      fi
+    fi
   else
     DISTRO=$(uname -s)
   fi
@@ -1183,6 +1220,14 @@ storage_name() {
   fi
 }
 
+target_name() {
+  if [ "$USER_INSTALL" = 1 ]; then
+    printf '~/.local'
+  else
+    printf '/usr'
+  fi
+}
+
 bool_name() {
   if [ "$1" = 1 ]; then
     t on
@@ -1246,7 +1291,7 @@ confirm_install() {
   text=$(printf "$(t confirm_text)" \
     "$(lang_name)" "$(storage_name)" "$CLIPS_DIR" \
     "$(bool_name "$DO_AUTOSTART")" "$(bool_name "$DO_LAUNCH")" \
-    "$(deps_name)" "$SOURCE_LABEL")
+    "$(deps_name)" "$(target_name)" "$SOURCE_LABEL")
   if ! ui_yesno "$text" yes; then
     printf '%s\n' "$(t cancelled)"
     exit 0
@@ -1258,8 +1303,81 @@ show_plan() {
   plan=$(printf "$(t dry_run_plan)" \
     "$(lang_name)" "$(storage_name)" "$CLIPS_DIR" \
     "$(bool_name "$DO_AUTOSTART")" "$(bool_name "$DO_LAUNCH")" \
-    "$(deps_name)" "$SOURCE_LABEL" "$VERSION")
+    "$(deps_name)" "$(target_name)" "$SOURCE_LABEL" "$VERSION")
   ui_info "$(printf "$(t dry_run_text)" "$plan")"
+}
+
+write_steamos_pacman_script() {
+  local script=$1
+  shift
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -uo pipefail\n'
+    printf 'packages=(\n'
+    printf '  %q\n' "$@"
+    printf ')\n'
+    cat <<'EOS'
+restore_readonly() {
+  if command -v steamos-readonly >/dev/null 2>&1; then
+    steamos-readonly enable >/dev/null 2>&1 || true
+  fi
+}
+trap restore_readonly EXIT
+if command -v steamos-readonly >/dev/null 2>&1; then
+  steamos-readonly disable
+fi
+mkdir -p /var/lib/pacman
+if [ ! -d /etc/pacman.d/gnupg ]; then
+  pacman-key --init >/dev/null 2>&1 || true
+fi
+if ! pacman-key --list-keys >/dev/null 2>&1; then
+  pacman-key --populate archlinux holo >/dev/null 2>&1 \
+    || pacman-key --populate archlinux >/dev/null 2>&1 || true
+fi
+if ! pacman -S --needed --noconfirm "${packages[@]}"; then
+  pacman -Sy --noconfirm
+  pacman -S --needed --noconfirm "${packages[@]}"
+fi
+EOS
+  } > "$script"
+}
+
+save_steamos_deps_script() {
+  if [ "$STEAMOS" != 1 ] || [ ${#MISSING[@]} -eq 0 ]; then
+    return 0
+  fi
+  local file=$DATA_HOME/clutchbox/steamos-deps.sh
+  if ! mkdir -p "$(dirname "$file")"; then
+    return 0
+  fi
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -euo pipefail\n'
+    printf 'packages=(\n'
+    printf '  %q\n' "${MISSING[@]}"
+    printf ')\n'
+    cat <<'EOS'
+restore_readonly() {
+  sudo steamos-readonly enable >/dev/null 2>&1 || true
+}
+trap restore_readonly EXIT
+sudo steamos-readonly disable
+sudo mkdir -p /var/lib/pacman
+if [ ! -d /etc/pacman.d/gnupg ]; then
+  sudo pacman-key --init >/dev/null 2>&1 || true
+fi
+if ! sudo pacman-key --list-keys >/dev/null 2>&1; then
+  sudo pacman-key --populate archlinux holo >/dev/null 2>&1 \
+    || sudo pacman-key --populate archlinux >/dev/null 2>&1 || true
+fi
+if ! sudo pacman -S --needed --noconfirm "${packages[@]}"; then
+  sudo pacman -Sy --noconfirm
+  sudo pacman -S --needed --noconfirm "${packages[@]}"
+fi
+EOS
+  } > "$file"
+  chmod +x "$file" 2>/dev/null || true
+  STEAMOS_DEPS_SCRIPT=$file
 }
 
 install_packages() {
@@ -1268,6 +1386,9 @@ install_packages() {
     return 0
   fi
   local script=$WORK/packages.sh
+  if [ "$STEAMOS" = 1 ] && [ "$PM" = pacman ]; then
+    write_steamos_pacman_script "$script" "${packages[@]}"
+  else
   {
     printf '#!/usr/bin/env bash\n'
     printf 'set -euo pipefail\n'
@@ -1295,6 +1416,7 @@ install_packages() {
         ;;
     esac
   } > "$script"
+  fi
   chmod +x "$script"
   run_with_progress "$(t deps_progress)" run_root "$script"
 }
@@ -1455,6 +1577,56 @@ install_files() {
   run_with_progress "$(t files_progress)" run_root "$script"
 }
 
+install_files_user() {
+  local src=$STAGE/usr
+  local icon=$ICONS_DIR/512x512/apps/clutchbox.png
+  local file
+  for file in bin/clutchbox bin/clutchbox-daemon bin/clutchbox-ui \
+    share/applications/clutchbox.desktop; do
+    if [ ! -e "$src/$file" ]; then
+      die "$(t install_failed)"
+    fi
+  done
+  mkdir -p "$BIN_DIR" "$APPS_DIR" "$ICONS_DIR/512x512/apps" \
+    "$ICONS_DIR/128x128/apps" "$ICONS_DIR/32x32/apps" "$DOC_DIR"
+  install -m755 "$src/bin/clutchbox" "$BIN_DIR/clutchbox"
+  install -m755 "$src/bin/clutchbox-daemon" "$BIN_DIR/clutchbox-daemon"
+  install -m755 "$src/bin/clutchbox-ui" "$BIN_DIR/clutchbox-ui"
+  for file in 512x512 128x128 32x32; do
+    if [ -f "$src/share/icons/hicolor/$file/apps/clutchbox.png" ]; then
+      install -m644 "$src/share/icons/hicolor/$file/apps/clutchbox.png" \
+        "$ICONS_DIR/$file/apps/clutchbox.png"
+    fi
+  done
+  if [ ! -f "$icon" ]; then
+    icon=clutchbox
+  fi
+  awk -v exe="$BIN_DIR/clutchbox" -v icon="$icon" '
+    /^Exec=/ { print "Exec=" exe; next }
+    /^TryExec=/ { print "TryExec=" exe; next }
+    /^Icon=/ { print "Icon=" icon; next }
+    { print }
+  ' "$src/share/applications/clutchbox.desktop" > "$APPS_DIR/clutchbox.desktop"
+  chmod 644 "$APPS_DIR/clutchbox.desktop"
+  if [ -f "$src/share/doc/clutchbox/README.md" ]; then
+    install -m644 "$src/share/doc/clutchbox/README.md" "$DOC_DIR/README.md"
+  fi
+  if [ -f "$src/share/doc/clutchbox/LICENSE" ]; then
+    install -m644 "$src/share/doc/clutchbox/LICENSE" "$DOC_DIR/LICENSE"
+  fi
+  if [ -f "$src/share/doc/clutchbox/install.sh" ]; then
+    install -m755 "$src/share/doc/clutchbox/install.sh" "$DOC_DIR/install.sh"
+  fi
+  mkdir -p "$(dirname "$ENV_FILE")"
+  printf 'PATH=${HOME}/.local/bin:${PATH}\n' > "$ENV_FILE"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "$APPS_DIR" || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f "$ICONS_DIR" || true
+  fi
+}
+
 toml_escape() {
   local value=$1
   value=${value//\\/\\\\}
@@ -1571,13 +1743,20 @@ write_autostart() {
       ui_warn "$(printf "$(t autostart_failed)" "$AUTOSTART_FILE")"
       return 0
     fi
+    local exec_cmd=clutchbox icon=clutchbox
+    if [ "$USER_INSTALL" = 1 ]; then
+      exec_cmd=$BIN_DIR/clutchbox
+      if [ -f "$ICONS_DIR/512x512/apps/clutchbox.png" ]; then
+        icon=$ICONS_DIR/512x512/apps/clutchbox.png
+      fi
+    fi
     if ! cat > "$AUTOSTART_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=ClutchBox
 Comment=Replay buffer and game clips for Linux
-Exec=clutchbox --background
-Icon=clutchbox
+Exec=$exec_cmd --background
+Icon=$icon
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
@@ -1594,6 +1773,9 @@ launch_app() {
     return 0
   fi
   local bin=/usr/bin/clutchbox
+  if [ "$USER_INSTALL" = 1 ]; then
+    bin=$BIN_DIR/clutchbox
+  fi
   if [ ! -x "$bin" ]; then
     bin=$(command -v clutchbox 2>/dev/null || true)
   fi
@@ -1624,11 +1806,14 @@ config_library_dir() {
 }
 
 uninstall_mode() {
-  local installed=0
+  local system_installed=0 user_installed=0
   if [ -e /usr/bin/clutchbox ] || [ -e /usr/bin/clutchbox-daemon ] || [ -e /usr/bin/clutchbox-ui ]; then
-    installed=1
+    system_installed=1
   fi
-  if [ "$installed" = 0 ]; then
+  if [ "$USER_INSTALL" = 1 ] && { [ -e "$BIN_DIR/clutchbox" ] || [ -e "$BIN_DIR/clutchbox-daemon" ] || [ -e "$BIN_DIR/clutchbox-ui" ]; }; then
+    user_installed=1
+  fi
+  if [ "$system_installed" = 0 ] && [ "$user_installed" = 0 ]; then
     ui_info "$(t uninstall_not_installed)"
     return 0
   fi
@@ -1680,20 +1865,37 @@ uninstall_mode() {
     esac
   fi
   local script=$WORK/uninstall.sh
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'set -euo pipefail\n'
-    printf 'rm -f /usr/bin/clutchbox /usr/bin/clutchbox-daemon /usr/bin/clutchbox-ui\n'
-    printf 'rm -f /usr/share/applications/clutchbox.desktop\n'
-    printf 'rm -f /usr/share/icons/hicolor/512x512/apps/clutchbox.png\n'
-    printf 'rm -f /usr/share/icons/hicolor/128x128/apps/clutchbox.png\n'
-    printf 'rm -f /usr/share/icons/hicolor/32x32/apps/clutchbox.png\n'
-    printf 'rm -rf /usr/share/doc/clutchbox\n'
-    printf 'if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi\n'
-    printf 'if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true; fi\n'
-  } > "$script"
-  chmod +x "$script"
-  run_with_progress "$(t uninstall_progress)" run_root "$script" || die "$(t install_failed)"
+  if [ "$system_installed" = 1 ]; then
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'set -euo pipefail\n'
+      printf 'rm -f /usr/bin/clutchbox /usr/bin/clutchbox-daemon /usr/bin/clutchbox-ui\n'
+      printf 'rm -f /usr/share/applications/clutchbox.desktop\n'
+      printf 'rm -f /usr/share/icons/hicolor/512x512/apps/clutchbox.png\n'
+      printf 'rm -f /usr/share/icons/hicolor/128x128/apps/clutchbox.png\n'
+      printf 'rm -f /usr/share/icons/hicolor/32x32/apps/clutchbox.png\n'
+      printf 'rm -rf /usr/share/doc/clutchbox\n'
+      printf 'if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi\n'
+      printf 'if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true; fi\n'
+    } > "$script"
+    chmod +x "$script"
+    run_with_progress "$(t uninstall_progress)" run_root "$script" || die "$(t install_failed)"
+  fi
+  if [ "$user_installed" = 1 ]; then
+    rm -f "$BIN_DIR/clutchbox" "$BIN_DIR/clutchbox-daemon" "$BIN_DIR/clutchbox-ui"
+    rm -f "$APPS_DIR/clutchbox.desktop"
+    rm -f "$ICONS_DIR/512x512/apps/clutchbox.png" \
+      "$ICONS_DIR/128x128/apps/clutchbox.png" \
+      "$ICONS_DIR/32x32/apps/clutchbox.png"
+    rm -rf "$DOC_DIR"
+    rm -f "$ENV_FILE"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database -q "$APPS_DIR" || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -q -t -f "$ICONS_DIR" || true
+    fi
+  fi
   rm -f "$AUTOSTART_FILE"
   if [ "$remove_config" = 1 ]; then
     rm -rf -- "$CONFIG_DIR" "$STATE_DIR" "$CACHE_DIR"
@@ -1726,11 +1928,11 @@ main() {
   ensure_interactive
   choose_language
   setup_paths
+  detect_pm
   if [ "$MODE" = uninstall ]; then
     uninstall_mode
     return 0
   fi
-  detect_pm
   if [ "$ATOMIC" = 1 ]; then
     die "$(t atomic_text)"
   fi
@@ -1739,7 +1941,10 @@ main() {
   fi
   resolve_source
   compute_deps
-  ui_info "$(printf "$(t welcome_text)" "$DISTRO" "$ARCH" "$SOURCE_LABEL" "$VERSION")"
+  ui_info "$(printf "$(t welcome_text)" "$(target_name)" "$DISTRO" "$ARCH" "$SOURCE_LABEL" "$VERSION")"
+  if [ "$STEAMOS" = 1 ]; then
+    ui_info "$(t steamos_info)"
+  fi
   choose_storage
   choose_clips
   choose_options
@@ -1752,6 +1957,7 @@ main() {
   fi
   if [ ${#MISSING[@]} -gt 0 ] && [ "$NO_DEPS" != 1 ]; then
     install_packages "${MISSING[@]}" || die "$(t dep_install_failed)"
+    save_steamos_deps_script
   fi
   if [ "$SOURCE_MODE" = source ]; then
     if ! rust_ok; then
@@ -1766,14 +1972,26 @@ main() {
   else
     download_release
   fi
-  install_files || die "$(t install_failed)"
+  if [ "$USER_INSTALL" = 1 ]; then
+    install_files_user || die "$(t install_failed)"
+  else
+    install_files || die "$(t install_failed)"
+  fi
   write_config || true
   if ! mkdir -p "$CLIPS_DIR/Clips"; then
     ui_warn "$(printf "$(t clips_failed)" "$CLIPS_DIR")"
   fi
   write_autostart
   launch_app
-  ui_info "$(printf "$(t done_text)" "$VERSION")"
+  local message
+  message=$(printf "$(t done_text)" "$VERSION")
+  if [ "$STEAMOS" = 1 ]; then
+    message="$message"$'\n\n'"$(t steamos_done)"
+    if [ -n "$STEAMOS_DEPS_SCRIPT" ]; then
+      message="$message"$'\n\n'"$(printf "$(t steamos_deps_saved)" "$STEAMOS_DEPS_SCRIPT")"
+    fi
+  fi
+  ui_info "$message"
 }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/clutchbox-install.XXXXXX")
