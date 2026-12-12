@@ -20,6 +20,47 @@ ScreenCast portal; video is encoded as H.264 with VAAPI hardware acceleration
 - Game detection for Hyprland, wlroots, KDE Plasma, Sway, GNOME and X11
 - No telemetry
 
+## Performance
+
+### Replay buffer: RAM vs disk
+
+The 60-second buffer can live in RAM or in temporary segments on disk. These
+are real measurements with a 1920×1080 capture at 60 fps, H.264 VAAPI at
+25 Mbps and a 60-second buffer:
+
+| | RAM (`buffer_storage = "ram"`) | Disk (`buffer_storage = "disk"`) |
+|---|---|---|
+| Daemon memory (PSS) | ~250 MB | ~60 MB (~90 MB RSS) |
+| Where the buffer lives | ~190 MB of RAM | ~206 MiB under `~/.cache/clutchbox/ring` |
+| Disk writes while buffering | none | ~3 MB/s (~11 GB per hour) |
+| Buffer after a daemon crash | lost | segments stay on disk, but are not replayed automatically |
+| SSD and cache folder | untouched | continuous writes for the whole session |
+
+Both modes save a clip instantly. `"ram"` is the fastest option and keeps
+everything in memory, so the buffer is gone if the daemon dies. `"disk"`
+keeps only metadata in RAM and streams keyframe-aligned segments to the cache
+folder, which is the lower-memory choice and avoids holding the whole buffer
+in RAM; the trade-off is continuous writing to the SSD.
+
+The UI adds about 35 MB (PSS) when it is only in the tray. Opening the window
+starts WebKit, which brings the total to about 275 MB; closing the window back
+to the tray releases it again.
+
+### Demo clips
+
+The main screen with the clip library open, buffering in disk mode:
+
+[![ClutchBox home screen with the clip library](docs/media/ui-example.gif)](docs/media/ui-example.mp4)
+
+The replay buffer running over a game, with a system monitor on the left
+showing the daemon at ~59 MB of resident memory. The clip was saved from the
+buffer with the hotkey and contains both video and desktop audio:
+
+[![ClutchBox replay buffer over a game](docs/media/example.gif)](docs/media/example.mp4)
+
+Both are 1080p60 captures downsized to 720p30 for the README. Click a preview
+to open the full MP4.
+
 ## Requirements
 
 - Linux with PipeWire and `xdg-desktop-portal`
@@ -230,6 +271,28 @@ Foundation, either version 3 of the License, or (at your option) any later
 version.
 
 See [LICENSE](LICENSE) for the full text.
+
+## Development environment
+
+The measurements above come from one machine. Hardware, compositor and plugin
+versions all move them, so treat the table as a reference point:
+
+| | |
+|---|---|
+| Distribution | CachyOS (Arch-based), kernel 7.3 |
+| Desktop | Hyprland 0.57 on Wayland, `xdg-desktop-portal-hyprland` 1.5 |
+| CPU | AMD Ryzen 5 8600G (12 threads) |
+| GPU | AMD Radeon RX 9070 XT, Mesa 26.3, VAAPI |
+| Memory | 16 GB |
+| Display | 1920×1080 (DP-3 at 180 Hz, captured at 60 fps), scale 1 |
+| Stack | GStreamer 1.28, PipeWire 1.6, WebKitGTK 2.54 |
+| Filesystem | btrfs |
+
+Capture runs at 1080p60 even though the monitor refreshes at 180 Hz. The
+buffer uses H.264 VAAPI CBR at 25 Mbps over 60 seconds, with desktop audio and
+microphone mixed into one stereo AAC track. A different compositor, GPU driver,
+encoder (x264 fallback) or buffer length changes both memory and disk-write
+figures.
 
 ---
 
